@@ -1,0 +1,154 @@
+# Dashboard ConfigMap. Label grafana_dashboard=1 makes the Grafana sidecar
+# auto-load it. Lives in monitoring ns alongside Prometheus + Grafana.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: iocheck-dashboard
+  namespace: monitoring
+  labels:
+    grafana_dashboard: "1"
+data:
+  iocheck.json: |
+    {
+      "title": "iocheck",
+      "uid": "iocheck",
+      "schemaVersion": 39,
+      "version": 1,
+      "timezone": "",
+      "refresh": "10s",
+      "time": { "from": "now-15m", "to": "now" },
+      "panels": [
+        {
+          "id": 1,
+          "type": "timeseries",
+          "title": "Request rate (req/s) by route",
+          "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "targets": [
+            {
+              "expr": "sum by (route) (rate(iocheck_http_requests_total[1m]))",
+              "legendFormat": "{{route}}",
+              "refId": "A"
+            }
+          ],
+          "fieldConfig": { "defaults": { "unit": "reqps" } }
+        },
+        {
+          "id": 2,
+          "type": "timeseries",
+          "title": "Error rate (5xx) by route",
+          "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "targets": [
+            {
+              "expr": "sum by (route) (rate(iocheck_http_requests_total{status=~\"5..\"}[1m]))",
+              "legendFormat": "{{route}}",
+              "refId": "A"
+            }
+          ],
+          "fieldConfig": { "defaults": { "unit": "reqps" } }
+        },
+        {
+          "id": 3,
+          "type": "timeseries",
+          "title": "Latency p50 / p95 / p99 (s)",
+          "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "targets": [
+            {
+              "expr": "histogram_quantile(0.50, sum by (le, route) (rate(iocheck_http_request_duration_seconds_bucket[1m])))",
+              "legendFormat": "p50 {{route}}",
+              "refId": "A"
+            },
+            {
+              "expr": "histogram_quantile(0.95, sum by (le, route) (rate(iocheck_http_request_duration_seconds_bucket[1m])))",
+              "legendFormat": "p95 {{route}}",
+              "refId": "B"
+            },
+            {
+              "expr": "histogram_quantile(0.99, sum by (le, route) (rate(iocheck_http_request_duration_seconds_bucket[1m])))",
+              "legendFormat": "p99 {{route}}",
+              "refId": "C"
+            }
+          ],
+          "fieldConfig": { "defaults": { "unit": "s" } }
+        },
+        {
+          "id": 4,
+          "type": "stat",
+          "title": "Cache hit ratio",
+          "gridPos": { "h": 8, "w": 6, "x": 12, "y": 8 },
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "targets": [
+            {
+              "expr": "sum(rate(iocheck_cache_lookups_total{result=\"hit\"}[5m])) / clamp_min(sum(rate(iocheck_cache_lookups_total[5m])), 1e-9)",
+              "refId": "A"
+            }
+          ],
+          "fieldConfig": { "defaults": { "unit": "percentunit", "min": 0, "max": 1 } }
+        },
+        {
+          "id": 5,
+          "type": "stat",
+          "title": "Active iocheck pods",
+          "gridPos": { "h": 8, "w": 6, "x": 18, "y": 8 },
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "targets": [
+            {
+              "expr": "count(up{job=\"iocheck-pods\"} == 1)",
+              "refId": "A"
+            }
+          ]
+        },
+        {
+          "id": 6,
+          "type": "timeseries",
+          "title": "Memory: RSS vs heap (MiB) — limit 192Mi",
+          "gridPos": { "h": 8, "w": 12, "x": 0, "y": 16 },
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "targets": [
+            {
+              "expr": "sum by (pod) (process_resident_memory_bytes{job=\"iocheck-pods\"}) / 1024 / 1024",
+              "legendFormat": "RSS {{pod}}",
+              "refId": "A"
+            },
+            {
+              "expr": "sum by (pod) (nodejs_heap_size_used_bytes) / 1024 / 1024",
+              "legendFormat": "heap_used {{pod}}",
+              "refId": "B"
+            },
+            {
+              "expr": "vector(192)",
+              "legendFormat": "container limit",
+              "refId": "C"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": { "unit": "mbytes" },
+            "overrides": [
+              {
+                "matcher": { "id": "byName", "options": "container limit" },
+                "properties": [
+                  { "id": "custom.lineStyle", "value": { "fill": "dash", "dash": [10, 10] } },
+                  { "id": "color", "value": { "mode": "fixed", "fixedColor": "red" } }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": 7,
+          "type": "timeseries",
+          "title": "Process CPU (cores)",
+          "gridPos": { "h": 8, "w": 12, "x": 12, "y": 16 },
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "targets": [
+            {
+              "expr": "sum by (pod) (rate(process_cpu_seconds_total[1m]))",
+              "legendFormat": "{{pod}}",
+              "refId": "A"
+            }
+          ]
+        }
+      ]
+    }

@@ -1,0 +1,45 @@
+# KEDA ScaledObject — scale by RPS measured in Prometheus.
+# Replaces the CPU-based HPA. Delete the old HPA first:
+#   kubectl -n iocheck delete hpa iocheck-api
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: iocheck-api
+  namespace: iocheck
+spec:
+  scaleTargetRef:
+    name: iocheck-api
+  pollingInterval: 5         # poll Prom every 5s (was 10)
+  cooldownPeriod: 60         # 60s of low load before scale-down
+  # Floor of 2 satisfies PDB minAvailable:2 and the walkthrough's "returns to 2"
+  # idle state. Burst headroom comes from the aggressive scaleUp policy below,
+  # not from over-provisioning the floor.
+  minReplicaCount: 2
+  maxReplicaCount: 10
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleUp:
+          stabilizationWindowSeconds: 0
+          # Take the bigger of: +100% pods, or +4 pods, every 10s.
+          # Doubles fleet fast on big spikes, still bounded.
+          policies:
+            - { type: Percent, value: 100, periodSeconds: 10 }
+            - { type: Pods,    value: 4,   periodSeconds: 10 }
+          selectPolicy: Max
+        scaleDown:
+          # Aggressive scale-down for demo/cost: halve the fleet every 15s
+          # after 30s of low load. Trade-off: next burst pays the cold-start
+          # lag again. For prod, prefer stabilizationWindowSeconds: 120+.
+          stabilizationWindowSeconds: 30
+          policies:
+            - { type: Percent, value: 50, periodSeconds: 15 }
+  triggers:
+    - type: prometheus
+      metadata:
+        serverAddress: http://prometheus-server.monitoring.svc:80
+        # Shorter rate window (30s) reacts faster to spikes than [1m].
+        # threshold=15 rps/pod — scales earlier so headroom stays >0.
+        query: |
+          sum(rate(iocheck_http_requests_total{namespace="iocheck"}[30s]))
+        threshold: "15"

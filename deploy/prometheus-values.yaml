@@ -1,0 +1,41 @@
+# Slim Prometheus for kind. No alertmanager, no pushgateway, no grafana.
+alertmanager: { enabled: false }
+prometheus-pushgateway: { enabled: false }
+kube-state-metrics: { enabled: false }
+prometheus-node-exporter: { enabled: false }
+
+server:
+  retention: 2h
+  persistentVolume: { enabled: false }
+  resources:
+    requests: { cpu: 50m, memory: 192Mi }
+    limits:   { cpu: 300m, memory: 512Mi }
+  global:
+    # 5s so KEDA (polling every 5s) always sees fresh data on each poll.
+    scrape_interval: 5s
+  # Accept pushed metrics from k6 (--out experimental-prometheus-rw).
+  extraArgs:
+    web.enable-remote-write-receiver: ""
+
+# Scrape pods that have prometheus.io/scrape=true annotation (iocheck-api has it)
+extraScrapeConfigs: |
+  - job_name: 'iocheck-pods'
+    kubernetes_sd_configs:
+      - role: pod
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+        action: keep
+        regex: true
+      - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
+        action: replace
+        target_label: __metrics_path__
+        regex: (.+)
+      - source_labels: [__address__, __meta_kubernetes_pod_annotation_prometheus_io_port]
+        action: replace
+        regex: ([^:]+)(?::\d+)?;(\d+)
+        replacement: $1:$2
+        target_label: __address__
+      - source_labels: [__meta_kubernetes_namespace]
+        target_label: namespace
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: pod

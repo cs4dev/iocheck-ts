@@ -1,0 +1,52 @@
+# k6 dashboard. Loaded by Grafana sidecar via grafana_dashboard=1 label.
+# Metrics arrive at Prometheus via k6 `--out experimental-prometheus-rw`.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: k6-dashboard
+  namespace: monitoring
+  labels:
+    grafana_dashboard: "1"
+data:
+  k6.json: |
+    {
+      "title": "k6 load test",
+      "uid": "k6",
+      "schemaVersion": 39,
+      "version": 1,
+      "refresh": "5s",
+      "time": { "from": "now-15m", "to": "now" },
+      "panels": [
+        {
+          "id": 1, "type": "timeseries", "title": "k6 RPS",
+          "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "targets": [{ "expr": "sum(rate(k6_http_reqs_total[30s]))", "refId": "A" }],
+          "fieldConfig": { "defaults": { "unit": "reqps" } }
+        },
+        {
+          "id": 2, "type": "timeseries", "title": "k6 failed req rate",
+          "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "targets": [{ "expr": "sum(rate(k6_http_req_failed_total[30s]))", "refId": "A" }],
+          "fieldConfig": { "defaults": { "unit": "reqps" } }
+        },
+        {
+          "id": 3, "type": "timeseries", "title": "k6 http_req_duration (ms)",
+          "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "targets": [
+            { "expr": "k6_http_req_duration{stat=\"p(50)\"}", "legendFormat": "p50", "refId": "A" },
+            { "expr": "k6_http_req_duration{stat=\"p(95)\"}", "legendFormat": "p95", "refId": "B" },
+            { "expr": "k6_http_req_duration{stat=\"p(99)\"}", "legendFormat": "p99", "refId": "C" }
+          ],
+          "fieldConfig": { "defaults": { "unit": "ms" } }
+        },
+        {
+          "id": 4, "type": "timeseries", "title": "k6 active VUs",
+          "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "targets": [{ "expr": "k6_vus", "refId": "A" }]
+        }
+      ]
+    }

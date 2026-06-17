@@ -1,0 +1,369 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>iocheck</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 24px; max-width: 880px; margin-inline: auto;
+    font: 14px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+    background: #0b0d10; color: #d6deeb;
+  }
+  h1 { margin: 0 0 4px; font-size: 20px; }
+  p.sub { margin: 0 0 24px; color: #7a8aa0; }
+  .card {
+    background: #131820; border: 1px solid #1f2937; border-radius: 8px;
+    padding: 16px; margin-bottom: 20px;
+  }
+  .card h2 { margin: 0 0 12px; font-size: 14px; color: #82aaff; text-transform: uppercase; letter-spacing: .05em; }
+  form { display: grid; grid-template-columns: 130px 1fr auto; gap: 8px; align-items: center; }
+  form.add { grid-template-columns: 130px 1fr 90px 90px auto; }
+  select, input, button {
+    background: #0b0d10; color: #d6deeb; border: 1px solid #2a3441;
+    border-radius: 6px; padding: 8px 10px; font: inherit;
+  }
+  button { cursor: pointer; background: #1f6feb; border-color: #1f6feb; color: #fff; }
+  button:hover { background: #2a7cff; }
+  .verdict { display: inline-block; padding: 2px 10px; border-radius: 4px; font-weight: 600; }
+  .verdict.malicious { background: #5b1d1d; color: #ff8585; }
+  .verdict.unknown { background: #1f2937; color: #9aa6b8; }
+  table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #1f2937; }
+  th { color: #7a8aa0; font-weight: normal; font-size: 12px; }
+  .out { color: #7a8aa0; min-height: 20px; }
+  code { color: #c5e478; }
+  .err { color: #ff8585; }
+</style>
+</head>
+<body>
+  <h1>iocheck</h1>
+  <p class="sub">threat-intel IOC lookup &middot; cache-first, postgres-backed</p>
+
+  <div class="card" id="modeBanner" style="display:flex; align-items:center; justify-content:space-between; gap:12px">
+    <div>
+      <span style="color:#7a8aa0">Currently hitting:</span>
+      <code id="modeLabel">…</code>
+      <span id="modeHint" style="color:#7a8aa0"></span>
+    </div>
+    <a id="modeSwitch" href="#" target="_blank" rel="noopener"
+       style="color:#82aaff; text-decoration:underline">switch →</a>
+  </div>
+
+  <div class="card">
+    <h2>Lookup</h2>
+    <form id="lookupForm">
+      <select name="type">
+        <option value="ip">ip</option>
+        <option value="domain">domain</option>
+        <option value="sha256">sha256</option>
+      </select>
+      <input name="value" placeholder="185.199.108.153" required>
+      <button type="submit">Lookup</button>
+    </form>
+    <div id="lookupOut" class="out" style="margin-top:12px"></div>
+  </div>
+
+  <div class="card">
+    <h2>Add IOC</h2>
+    <form id="addForm" class="add">
+      <select name="type">
+        <option value="ip">ip</option>
+        <option value="domain">domain</option>
+        <option value="sha256">sha256</option>
+      </select>
+      <input name="value" placeholder="value" required>
+      <input name="source" placeholder="source" value="manual">
+      <input name="score" type="number" min="0" max="100" value="80">
+      <button type="submit">Add</button>
+    </form>
+    <div id="addOut" class="out" style="margin-top:12px"></div>
+  </div>
+
+  <div class="card">
+    <h2>Load test</h2>
+    <form id="loadForm" class="add" style="grid-template-columns: 130px 1fr 90px 90px auto">
+      <label style="color:#7a8aa0">RPS</label>
+      <input name="rps" type="number" min="1" max="500" value="50">
+      <label style="color:#7a8aa0">seconds</label>
+      <input name="dur" type="number" min="1" max="600" value="30">
+      <button type="submit" id="loadBtn">Start</button>
+    </form>
+    <div id="loadStats" class="out" style="margin-top:12px; display:grid; grid-template-columns: repeat(6, 1fr); gap: 8px">
+      <div>requests: <code id="lt-req">0</code></div>
+      <div>ok: <code id="lt-ok">0</code></div>
+      <div>fail: <code id="lt-fail">0</code></div>
+      <div>actual rps: <code id="lt-rps">0</code></div>
+      <div>p50/p99 (ms): <code id="lt-lat">-/-</code></div>
+      <div>cpu: <code id="lt-cpu">-</code></div>
+    </div>
+    <div id="loadHint" class="out" style="margin-top:8px"></div>
+  </div>
+
+  <div class="card">
+    <h2>Burst (fixed total, no pacing)</h2>
+    <form id="burstForm" class="add" style="grid-template-columns: 130px 1fr 120px 90px auto">
+      <label style="color:#7a8aa0">total</label>
+      <input name="total" type="number" min="1" max="1000000" value="100000">
+      <label style="color:#7a8aa0">concurrency</label>
+      <input name="conc" type="number" min="1" max="2000" value="200">
+      <button type="submit" id="burstBtn">Start</button>
+    </form>
+    <div id="burstStats" class="out" style="margin-top:12px; display:grid; grid-template-columns: repeat(6, 1fr); gap: 8px">
+      <div>done: <code id="bt-req">0</code></div>
+      <div>ok: <code id="bt-ok">0</code></div>
+      <div>fail: <code id="bt-fail">0</code></div>
+      <div>rps: <code id="bt-rps">0</code></div>
+      <div>p50/p99 (ms): <code id="bt-lat">-/-</code></div>
+      <div>elapsed: <code id="bt-el">0s</code></div>
+    </div>
+    <div id="burstHint" class="out" style="margin-top:8px"></div>
+  </div>
+
+  <div class="card">
+    <h2>Recent lookups</h2>
+    <table id="history"><thead>
+      <tr><th>time</th><th>type</th><th>value</th><th>verdict</th><th>source</th><th>score</th></tr>
+    </thead><tbody></tbody></table>
+  </div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const tbody = $("#history tbody");
+
+// ---- Mode banner: show whether this UI is loaded via L4 or L7, link to swap ----
+(function () {
+  const port = location.port;
+  const isL7 = port === "8082";
+  const isL4 = port === "8081";
+  const label = isL7 ? "L7 (nginx ingress)" : isL4 ? "L4 (Service direct)" : `unknown (port ${port})`;
+  const hint  = isL7 ? "— load spreads across all replicas"
+              : isL4 ? "— connection-pinned to a few pods"
+              : "";
+  const swapPort = isL7 ? "8081" : "8082";
+  const swapLabel = isL7 ? "open L4 (8081)" : "open L7 (8082)";
+  $("#modeLabel").textContent = label;
+  $("#modeHint").textContent = " " + hint;
+  const a = $("#modeSwitch");
+  a.href = `${location.protocol}//${location.hostname}:${swapPort}/`;
+  a.textContent = swapLabel;
+})();
+
+function badge(v) {
+  return `<span class="verdict ${v}">${v}</span>`;
+}
+
+function addRow(type, value, r) {
+  const t = new Date().toLocaleTimeString();
+  const ioc = r.ioc || {};
+  const row = document.createElement("tr");
+  row.innerHTML = `<td>${t}</td><td>${type}</td><td><code>${value}</code></td>
+    <td>${badge(r.verdict)}</td><td>${ioc.source || "-"}</td><td>${ioc.score ?? "-"}</td>`;
+  tbody.prepend(row);
+  while (tbody.children.length > 20) tbody.lastElementChild.remove();
+}
+
+$("#lookupForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  const body = { type: f.get("type"), value: f.get("value") };
+  $("#lookupOut").textContent = "...";
+  try {
+    const res = await fetch("/lookup", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const j = await res.json();
+    $("#lookupOut").innerHTML = `${badge(j.verdict)} ${j.ioc ? `<code>source=${j.ioc.source} score=${j.ioc.score}</code>` : ""}`;
+    addRow(body.type, body.value, j);
+  } catch (err) {
+    $("#lookupOut").innerHTML = `<span class="err">${err.message}</span>`;
+  }
+});
+
+// ---- Load test ----
+const SAMPLE = [
+  { type: "ip", value: "185.199.108.153" },
+  { type: "ip", value: "45.227.255.206" },
+  { type: "ip", value: "167.71.13.196" },
+  { type: "ip", value: "5.181.156.252" },
+  { type: "ip", value: "10.0.0.99" },                  // miss
+  { type: "domain", value: "c2-server-01.example" },
+  { type: "domain", value: "fake-bank.example" },
+  { type: "domain", value: "phish-login.example" },
+  { type: "domain", value: "unknown.example" },        // miss
+  { type: "sha256", value: "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef" },
+  { type: "sha256", value: "5feceb66ffc86f38d952786c6d696c79c2dbc239dd4e91b46729d73a27fb57e9" },
+];
+
+let loadAbort = null;
+
+async function runLoad(rps, durSec) {
+  const total = rps * durSec;
+  let req = 0, ok = 0, fail = 0;
+  const lats = [];
+  const start = performance.now();
+  const intervalMs = 1000 / rps;
+  loadAbort = { stop: false };
+
+  const $req = $("#lt-req"), $ok = $("#lt-ok"), $fail = $("#lt-fail"),
+        $rps = $("#lt-rps"), $lat = $("#lt-lat"), $cpu = $("#lt-cpu");
+
+  const tick = setInterval(() => {
+    const elapsed = (performance.now() - start) / 1000;
+    $rps.textContent = elapsed > 0 ? (req / elapsed).toFixed(1) : "0";
+    if (lats.length) {
+      const sorted = [...lats].sort((a, b) => a - b);
+      const p = (q) => sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * q))];
+      $lat.textContent = `${p(0.5).toFixed(0)}/${p(0.99).toFixed(0)}`;
+    }
+  }, 250);
+
+  const cpuTick = setInterval(async () => {
+    try {
+      const r = await fetch("/cpu");
+      const j = await r.json();
+      $cpu.textContent = `${j.percent}%`;
+    } catch { /* ignore */ }
+  }, 1000);
+
+  for (let i = 0; i < total && !loadAbort.stop; i++) {
+    const target = start + i * intervalMs;
+    const wait = target - performance.now();
+    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+
+    const s = SAMPLE[Math.floor(Math.random() * SAMPLE.length)];
+    const t0 = performance.now();
+    fetch("/lookup", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify(s),
+    }).then((r) => {
+      lats.push(performance.now() - t0);
+      if (r.ok) ok++; else fail++;
+    }).catch(() => fail++)
+      .finally(() => { req++; $req.textContent = req; $ok.textContent = ok; $fail.textContent = fail; });
+  }
+
+  // wait for in-flight to settle
+  await new Promise((r) => setTimeout(r, 1000));
+  clearInterval(tick);
+  clearInterval(cpuTick);
+  $("#loadHint").innerHTML = `<code>done. watch HPA: <b>kubectl -n iocheck get hpa -w</b></code>`;
+  $("#loadBtn").textContent = "Start";
+  $("#loadBtn").disabled = false;
+  loadAbort = null;
+}
+
+$("#loadForm").addEventListener("submit", (e) => {
+  e.preventDefault();
+  if (loadAbort) { loadAbort.stop = true; return; }
+  const f = new FormData(e.target);
+  const rps = parseInt(f.get("rps"), 10);
+  const dur = parseInt(f.get("dur"), 10);
+  $("#loadBtn").textContent = "Stop";
+  $("#loadHint").innerHTML = `<code>firing ${rps} rps for ${dur}s &mdash; check HPA scale-up</code>`;
+  ["lt-req","lt-ok","lt-fail","lt-rps","lt-lat","lt-cpu"].forEach(id => {
+    $("#" + id).textContent = id === "lt-lat" ? "-/-" : id === "lt-cpu" ? "-" : "0";
+  });
+  runLoad(rps, dur);
+});
+
+// ---- Burst load (concurrency-driven, no pacing) ----
+let burstAbort = null;
+
+async function runBurst(total, conc) {
+  let req = 0, ok = 0, fail = 0;
+  const lats = [];
+  // Reservoir-sampled latencies to keep memory bounded on 100k+ runs.
+  const LAT_CAP = 5000;
+  const start = performance.now();
+  burstAbort = { stop: false };
+
+  const $req = $("#bt-req"), $ok = $("#bt-ok"), $fail = $("#bt-fail"),
+        $rps = $("#bt-rps"), $lat = $("#bt-lat"), $el = $("#bt-el");
+
+  const tick = setInterval(() => {
+    const elapsed = (performance.now() - start) / 1000;
+    $el.textContent = elapsed.toFixed(1) + "s";
+    $rps.textContent = elapsed > 0 ? (req / elapsed).toFixed(0) : "0";
+    $req.textContent = req; $ok.textContent = ok; $fail.textContent = fail;
+    if (lats.length) {
+      const sorted = [...lats].sort((a, b) => a - b);
+      const p = (q) => sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * q))];
+      $lat.textContent = `${p(0.5).toFixed(0)}/${p(0.99).toFixed(0)}`;
+    }
+  }, 250);
+
+  let issued = 0;
+  async function worker() {
+    while (!burstAbort.stop) {
+      const i = issued++;
+      if (i >= total) return;
+      const s = SAMPLE[Math.floor(Math.random() * SAMPLE.length)];
+      const t0 = performance.now();
+      try {
+        const r = await fetch("/lookup", {
+          method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify(s),
+        });
+        const dt = performance.now() - t0;
+        if (lats.length < LAT_CAP) lats.push(dt);
+        else lats[Math.floor(Math.random() * LAT_CAP)] = dt;
+        if (r.ok) ok++; else fail++;
+      } catch { fail++; }
+      req++;
+    }
+  }
+
+  const workers = Array.from({ length: conc }, worker);
+  await Promise.all(workers);
+
+  clearInterval(tick);
+  const elapsed = (performance.now() - start) / 1000;
+  $el.textContent = elapsed.toFixed(2) + "s";
+  $rps.textContent = (req / elapsed).toFixed(0);
+  $req.textContent = req; $ok.textContent = ok; $fail.textContent = fail;
+  $("#burstHint").innerHTML = `<code>done in ${elapsed.toFixed(2)}s · ${(req/elapsed).toFixed(0)} rps avg · watch: <b>kubectl -n iocheck get hpa,po -w</b></code>`;
+  $("#burstBtn").textContent = "Start";
+  burstAbort = null;
+}
+
+$("#burstForm").addEventListener("submit", (e) => {
+  e.preventDefault();
+  if (burstAbort) { burstAbort.stop = true; return; }
+  const f = new FormData(e.target);
+  const total = parseInt(f.get("total"), 10);
+  const conc = parseInt(f.get("conc"), 10);
+  $("#burstBtn").textContent = "Stop";
+  $("#burstHint").innerHTML = `<code>firing ${total} requests with ${conc} concurrent workers...</code>`;
+  ["bt-req","bt-ok","bt-fail","bt-rps","bt-lat","bt-el"].forEach(id => {
+    $("#" + id).textContent = id === "bt-lat" ? "-/-" : id === "bt-el" ? "0s" : "0";
+  });
+  runBurst(total, conc);
+});
+
+$("#addForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  const body = {
+    type: f.get("type"), value: f.get("value"),
+    source: f.get("source"), score: parseInt(f.get("score"), 10),
+  };
+  $("#addOut").textContent = "...";
+  try {
+    const res = await fetch("/ioc", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) throw new Error(await res.text());
+    const j = await res.json();
+    $("#addOut").innerHTML = `<code>added ${j.type}=${j.value} (${j.source}, ${j.score})</code>`;
+  } catch (err) {
+    $("#addOut").innerHTML = `<span class="err">${err.message}</span>`;
+  }
+});
+</script>
+</body>
+</html>

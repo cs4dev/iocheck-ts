@@ -1,0 +1,78 @@
+# Grafana Alloy: tails pod logs via k8s API, ships to Loki.
+# Using loki.source.kubernetes (API-based) instead of source.file so we don't
+# need hostPath / privileged DaemonSet — fits kind's single node fine.
+alloy:
+  configMap:
+    content: |
+      discovery.kubernetes "pods" {
+        role = "pod"
+      }
+
+      discovery.relabel "pods" {
+        targets = discovery.kubernetes.pods.targets
+        rule {
+          source_labels = ["__meta_kubernetes_namespace"]
+          action        = "keep"
+          regex         = "iocheck"
+        }
+        rule {
+          source_labels = ["__meta_kubernetes_namespace"]
+          target_label  = "namespace"
+        }
+        rule {
+          source_labels = ["__meta_kubernetes_pod_name"]
+          target_label  = "pod"
+        }
+        rule {
+          source_labels = ["__meta_kubernetes_pod_container_name"]
+          target_label  = "container"
+        }
+        rule {
+          source_labels = ["__meta_kubernetes_pod_label_app"]
+          target_label  = "app"
+        }
+      }
+
+      loki.source.kubernetes "pods" {
+        targets    = discovery.relabel.pods.output
+        forward_to = [loki.process.json.receiver]
+      }
+
+      // Parse our handler.ts stdout (JSON lines) → promote useful fields to labels.
+      loki.process "json" {
+        forward_to = [loki.write.default.receiver]
+
+        stage.json {
+          expressions = {
+            level  = "level",
+            route  = "route",
+            status = "status",
+            type   = "type",
+          }
+        }
+        // `type` is low-cardinality (ip/domain/sha256) — safe as a label.
+        // `value` is HIGH-cardinality (every IP / hash) — left in the log line,
+        // extract at query time with `| json | line_format "{{.value}}"`.
+        stage.labels {
+          values = {
+            level  = "",
+            route  = "",
+            status = "",
+            type   = "",
+          }
+        }
+      }
+
+      loki.write "default" {
+        endpoint {
+          url = "http://loki-gateway.monitoring.svc.cluster.local/loki/api/v1/push"
+        }
+      }
+
+  resources:
+    requests: { cpu: 50m, memory: 96Mi }
+    limits:   { cpu: 200m, memory: 256Mi }
+
+controller:
+  type: deployment
+  replicas: 1

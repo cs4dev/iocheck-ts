@@ -1,0 +1,171 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: iocheck
+---
+# ---------- Postgres ----------
+apiVersion: v1
+kind: Secret
+metadata: { name: pg-secret, namespace: iocheck }
+stringData:
+  POSTGRES_USER: ioc
+  POSTGRES_PASSWORD: ioc
+  POSTGRES_DB: ioc
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: pg-init, namespace: iocheck }
+data:
+  001_init.sql: |
+    CREATE TABLE IF NOT EXISTS iocs (
+      type   TEXT NOT NULL,
+      value  TEXT NOT NULL,
+      source TEXT NOT NULL,
+      score  INT  NOT NULL DEFAULT 0,
+      added  TIMESTAMPTZ NOT NULL DEFAULT now(),
+      PRIMARY KEY (type, value)
+    );
+    CREATE INDEX IF NOT EXISTS iocs_added_idx ON iocs (added DESC);
+---
+apiVersion: v1
+kind: Service
+metadata: { name: postgres, namespace: iocheck }
+spec:
+  clusterIP: None
+  selector: { app: postgres }
+  ports: [{ port: 5432 }]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: postgres, namespace: iocheck }
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector: { matchLabels: { app: postgres } }
+  template:
+    metadata: { labels: { app: postgres } }
+    spec:
+      containers:
+        - name: pg
+          image: postgres:16-alpine
+          envFrom: [{ secretRef: { name: pg-secret } }]
+          env: [{ name: PGDATA, value: /var/lib/postgresql/data/pgdata }]
+          ports: [{ containerPort: 5432 }]
+          readinessProbe: { exec: { command: [pg_isready, -U, ioc] }, periodSeconds: 5 }
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits:   { cpu: 500m, memory: 512Mi }
+          volumeMounts:
+            - { name: data, mountPath: /var/lib/postgresql/data }
+            - { name: init, mountPath: /docker-entrypoint-initdb.d }
+      volumes:
+        - { name: init, configMap: { name: pg-init } }
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: { requests: { storage: 1Gi } }
+---
+# ---------- Redis ----------
+apiVersion: v1
+kind: Service
+metadata: { name: redis, namespace: iocheck }
+spec:
+  clusterIP: None
+  selector: { app: redis }
+  ports: [{ port: 6379 }]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: redis, namespace: iocheck }
+spec:
+  serviceName: redis
+  replicas: 1
+  selector: { matchLabels: { app: redis } }
+  template:
+    metadata: { labels: { app: redis } }
+    spec:
+      containers:
+        - name: redis
+          image: redis:7-alpine
+          args: ["--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru"]
+          ports: [{ containerPort: 6379 }]
+          readinessProbe: { exec: { command: [redis-cli, ping] }, periodSeconds: 5 }
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits:   { cpu: 200m, memory: 128Mi }
+          volumeMounts: [{ name: data, mountPath: /data }]
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: { requests: { storage: 256Mi } }
+---
+# ---------- API ----------
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: api-config, namespace: iocheck }
+data:
+  POSTGRES_URL: "postgres://ioc:ioc@postgres:5432/ioc?sslmode=disable"
+  REDIS_URL:    "redis://redis:6379/0"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: iocheck-api, namespace: iocheck }
+spec:
+  replicas: 3
+  selector: { matchLabels: { app: iocheck-api } }
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxSurge: 1, maxUnavailable: 0 }
+  template:
+    metadata:
+      labels: { app: iocheck-api }
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+        prometheus.io/path: "/metrics"
+    spec:
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector: { matchLabels: { app: iocheck-api } }
+      # Drain window: gives endpoint controller + kube-proxy time to remove
+      # this pod from Service rotation before SIGTERM, so in-flight requests
+      # finish on existing keepalive connections instead of getting RST.
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: api
+          image: iocheck:dev
+          imagePullPolicy: IfNotPresent
+          ports: [{ containerPort: 8080 }]
+          envFrom: [{ configMapRef: { name: api-config } }]
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits:   { cpu: 300m, memory: 192Mi }
+          livenessProbe:  { httpGet: { path: /healthz, port: 8080 }, periodSeconds: 10 }
+          readinessProbe: { httpGet: { path: /readyz,  port: 8080 }, periodSeconds: 5  }
+          startupProbe:   { httpGet: { path: /healthz, port: 8080 }, failureThreshold: 30, periodSeconds: 2 }
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sh", "-c", "sleep 10"]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: iocheck-api, namespace: iocheck }
+spec:
+  type: NodePort
+  selector: { app: iocheck-api }
+  ports: [{ port: 80, targetPort: 8080, nodePort: 30080 }]
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: { name: iocheck-api, namespace: iocheck }
+spec:
+  minAvailable: 2
+  selector: { matchLabels: { app: iocheck-api } }
+# NOTE: autoscaling lives in deploy/scaledobject.yaml (KEDA RPS-based, replaces CPU HPA).
+# Earlier iterations of this manifest had a CPU-based HPA here — removed because it fought
+# with KEDA's HPA on every re-apply. See DESIGN.md Challenge 1 for why CPU was wrong anyway.

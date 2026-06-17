@@ -1,0 +1,26 @@
+# L7 ingress in front of iocheck-api.
+# Why: kube-proxy Service is L4. It picks a backend pod *per TCP connection*,
+# not per HTTP request. With keepalive clients (hey -c 100, gRPC, browsers),
+# adding pods doesn't help — existing connections stay pinned to old pods.
+# nginx-ingress terminates client TCP at the edge and uses its own upstream
+# pool to round-robin per HTTP request, so newly-scaled pods get traffic.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: iocheck-api
+  namespace: iocheck
+  annotations:
+    nginx.ingress.kubernetes.io/upstream-keepalive-connections: "16"
+    nginx.ingress.kubernetes.io/upstream-keepalive-requests: "100"
+spec:
+  ingressClassName: nginx
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: iocheck-api
+                port:
+                  number: 80

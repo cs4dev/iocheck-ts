@@ -1,0 +1,48 @@
+# Slim Grafana for kind. Anonymous admin, no persistence, in-cluster Prometheus datasource.
+adminUser: admin
+adminPassword: admin
+persistence:
+  enabled: false
+
+service:
+  type: ClusterIP
+  port: 80
+
+resources:
+  requests: { cpu: 50m, memory: 128Mi }
+  limits:   { cpu: 200m, memory: 256Mi }
+
+# Auto-provision Prometheus datasource pointing at the in-cluster server.
+datasources:
+  datasources.yaml:
+    apiVersion: 1
+    datasources:
+      - name: Prometheus
+        uid: prometheus
+        type: prometheus
+        access: proxy
+        url: http://prometheus-server.monitoring.svc.cluster.local
+        isDefault: true
+      - name: Loki
+        uid: loki
+        type: loki
+        access: proxy
+        url: http://loki-gateway.monitoring.svc.cluster.local
+
+# Sidecar watches ConfigMaps with label grafana_dashboard=1 cluster-wide
+# and drops their data into Grafana's dashboards dir.
+sidecar:
+  dashboards:
+    enabled: true
+    label: grafana_dashboard
+    labelValue: "1"
+    searchNamespace: ALL
+    folder: /var/lib/grafana/dashboards
+    provider:
+      foldersFromFilesStructure: true
+
+# Anonymous viewer so port-forward → http://localhost:3000 just works.
+grafana.ini:
+  auth.anonymous:
+    enabled: true
+    org_role: Viewer
